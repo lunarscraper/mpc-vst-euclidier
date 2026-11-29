@@ -40,6 +40,8 @@
  *                                       6 velocity, 7 humanize, 8 note, 9 division
  *   CC 100 preset, 101 load, 102 save, 103 rand lane (which lanes CC 104 hits), 104 randomise (buttons: value >= 64)
  * "Control Ch" lives in this wrapper only (the engine doesn't know the key).
+ * SEQUENCER HUB (seqhub.h): the worker also publishes the 8 lanes (pattern, length, play position, note, channel,
+ * on/off) to /dev/shm/forcehub-seq, where Matrix shows them on the Force's pads and the iPad. Display only.
  * ========================================================================== */
 #include <algorithm>
 #include <atomic>
@@ -78,6 +80,7 @@
 #pragma GCC diagnostic pop
 
 #include "params.h"
+#include "seqhub.h"   /* the sequencer hub: Matrix shows these lanes (same file in every plugin repo) */
 #include "popup.h"    /* mpc-vst-plugins wrapper/popup.h, copied into build/ by build.sh */
 
 /* ---- VST2 ABI (hand-written; no Steinberg SDK) ---------------------------- */
@@ -167,7 +170,7 @@ static inline bool ppq_clock_block(PpqClock *c, double ppq, double tempo, double
     return true;
 }
 
-#define BUILD_ID "nofeedback-2026-11-08"
+#define BUILD_ID "seqhub-2026-11-29"
 #ifdef PLUG_EFFECT
 #define PLUG_MODE "effect"
 #else
@@ -463,7 +466,49 @@ static void refresh_cache(Plugin *w) {
     }
 }
 /* worker (owner instance only): ~33 Hz pattern poll + re-reads after engine-side changes */
+#ifdef PLUG_EFFECT
+#define HUB_NAME "Euclidier FX"
+#else
+#define HUB_NAME "Euclidier"
+#endif
+/* worker thread: the lanes for the sequencer hub; notes, channels, velocities re-read every 10th round */
+static void hub_publish(SeqHubWriter &hub, const Plugin::LaneView *lv, bool playing, int round) {
+    SeqHubData &d = hub.draft();
+    d.kind = SEQHUB_DRUM;
+    d.nlanes = 8;
+    d.running = playing;
+    static int note[8] = {36, 38, 42, 46, 39, 37, 49, 51}, ch[8] = {10, 10, 10, 10, 10, 10, 10, 10}, vel[8] = {96, 96, 96, 96, 96, 96, 96, 96};
+    if (round % 10 == 0)
+        for (int n = 0; n < 8; n++) {
+            char k[24];
+            std::lock_guard<std::mutex> elk(engineMutex);
+            std::snprintf(k, sizeof k, "l%d_note", n + 1); std::string r = ctrlGet(k); if (r != "ERR" && !r.empty()) note[n] = std::atoi(r.c_str());
+            std::snprintf(k, sizeof k, "l%d_ch", n + 1); r = ctrlGet(k); if (r != "ERR" && !r.empty()) ch[n] = std::atoi(r.c_str());
+            std::snprintf(k, sizeof k, "l%d_vel", n + 1); r = ctrlGet(k); if (r != "ERR" && !r.empty()) vel[n] = std::atoi(r.c_str());
+        }
+    for (int n = 0; n < 8; n++) {
+        SeqHubLane &L = d.lane[n];
+        std::snprintf(L.name, sizeof L.name, "L%d", n + 1);
+        const int len = std::max(1, std::min(lv[n].steps, SEQHUB_STEPS));
+        L.len = (uint8_t)len;
+        L.pos = (int8_t)(playing && lv[n].enabled && lv[n].play >= 0 && lv[n].play < len ? lv[n].play : -1);
+        L.mute = !lv[n].enabled;
+        L.note = (uint8_t)std::max(0, std::min(127, note[n]));
+        L.ch = (uint8_t)std::max(0, std::min(16, ch[n]));
+        const uint8_t v = (uint8_t)std::max(1, std::min(127, vel[n]));
+        for (int s = 0; s < SEQHUB_STEPS; s++) {
+            d.vel[n][s] = s < len && lv[n].bits[s] ? v : 0;
+            d.note[n][s] = L.note;
+        }
+    }
+    hub.commit();
+}
+
 static void ui_worker(Plugin *w) {
+    SeqHubWriter hub;
+    const bool hub_ok = hub.open(HUB_NAME, SEQHUB_DRUM, 40, 127, 60);
+    LOG("[euclidier_vst] sequencer hub: %s\n", hub_ok ? "lanes published" : "not available");
+    int round = 0;
     std::unique_lock<std::mutex> lk(w->ui_mu);
     while (!w->stop_ui) {
         w->ui_cv.wait_for(lk, std::chrono::milliseconds(30), [w] { return w->stop_ui; });
@@ -483,6 +528,7 @@ static void ui_worker(Plugin *w) {
             parse_pattern(r, lv[n]);
         }
         compute_views(w, lv);
+        if (hub_ok) hub_publish(hub, lv, w->playing.load(), round++);
         lk.lock();
     }
 }

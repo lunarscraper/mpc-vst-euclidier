@@ -13,6 +13,7 @@
 #include <string>
 #include <map>
 #include <dlfcn.h>
+#include "seqhub.h"
 #include <unistd.h>
 
 struct AEffect;
@@ -237,6 +238,20 @@ int main(int argc, char **argv) {
         int c12 = 0;
         for (int i = 0; i < a->numParams; i++) { int c, s2; if (std::sscanf(pname(a, i).c_str(), "C%d.%d", &c, &s2) == 2 && c == 12 && a->getParameter(a, i) > 0.0f) c12++; }
         CHECK(c12 == 12, "circle (selected lane 1) shows the 12-dot class: %d", c12);
+        {   /* the sequencer hub (seqhub.h): the 8 lanes as Matrix reads them */
+            SeqHubReader hr; SeqHubData d{}; int slot = -1;
+            usleep(150 * 1000);
+            if (hr.open()) for (int i = 0; i < SEQHUB_SLOTS && slot < 0; i++) if (hr.read(i, d) && !std::strncmp(d.name, "Euclidier", 9)) slot = i;
+            int hits = 0; for (int s2 = 0; s2 < 64; s2++) hits += d.vel[0][s2] > 0;
+            CHECK(slot >= 0 && d.nlanes == 8 && d.kind == SEQHUB_DRUM && d.lane[0].len == 12 && hits > 0 && hits <= 12 &&
+                  d.lane[1].note == 37 && !d.running && d.lane[0].pos == -1,
+                  "hub: slot %d, %d lanes, lane 1 len %d with %d hits, lane 2 note %d, stopped", slot, d.nlanes, d.lane[0].len, hits, d.lane[1].note);
+            blocks(a, 40, true);
+            usleep(150 * 1000);
+            bool rd = slot >= 0 && hr.read(slot, d);
+            CHECK(rd && d.running && d.lane[0].pos >= 0 && d.lane[0].pos < 12, "hub: running, lane 1 at step %d", d.lane[0].pos);
+            blocks(a, 5, false);
+        }
         setv(a, st[1], 16, 2, 32);
     }
 

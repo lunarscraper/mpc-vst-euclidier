@@ -93,6 +93,14 @@ eingestellten Kanal mit gültiger Nummer.
 Das ist die CC-Steuerung dieses Forks über den Port „Control In". Die eigene CC-Belegung der Engine (`docs/MIDI-CC.md`)
 gilt für deren MIDI-Eingang im Standalone-Betrieb.
 
+## Zentrale (SeqHub, ab der Fassung vom 29.11.2026)
+
+Euclidier meldet seine Spuren laufend an die gemeinsame Zentrale der Force-Sequencer
+(`/dev/shm/forcehub-seq`, Datei `vst/seqhub.h`, gleich in allen beteiligten Repos). Das Plugin
+**Matrix** (ab 0.3.0) zeigt sie auf den Clip-Pads (Launch-Taste 2 blättert weiter) und auf dem iPad im
+Reiter „Zentrale“. Gemeldet werden die 8 Läufe mit Länge, Treffern (mit Velocity), Note, Kanal, Lauflicht und An/Aus. Nur Anzeige: die Zentrale ändert an Euclidier nichts. Ohne Matrix kostet das
+praktisch nichts.
+
 ## Setting it up
 
 1. Run the workflow **VST release (draft)** (or **VST release FX (draft)**) in this repo's Actions tab; with
