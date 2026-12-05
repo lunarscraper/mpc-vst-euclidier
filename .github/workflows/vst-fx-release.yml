@@ -9,7 +9,7 @@ on:
       version:
         description: Version, e.g. 1.2.1
         required: true
-        default: 1.2.1
+        default: 1.4.0
       dry_run:
         description: Build only (zip + skin previews as run artifacts), no draft release
         type: boolean
@@ -17,13 +17,13 @@ on:
 
 jobs:
   euclidier-fx:
-    uses: open-mpc/mpc-vst-plugins/.github/workflows/vst-release.yml@db0ca3fa7593bddbd604c9e59c373964dc6be6ff
+    uses: open-mpc/mpc-vst-plugins/.github/workflows/vst-release.yml@1af05b911e8580c8c2e473a1cc10119132e06eca
     permissions:
       contents: write
     with:
       tag: euclidier-fx-vst-v${{ inputs.version }}
       version: ${{ inputs.version }}
-      tools_ref: db0ca3fa7593bddbd604c9e59c373964dc6be6ff
+      tools_ref: 1af05b911e8580c8c2e473a1cc10119132e06eca
       vst_dir: vst-fx
       build: bash vst-fx/build.sh
       host_test: bash vst-fx/test.sh
