@@ -14,6 +14,7 @@
 #include <map>
 #include <dlfcn.h>
 #include "seqhub.h"
+#include "fake_bridge.h"   /* TO CLIP against a fake mpc-clip-bridge */
 #include <unistd.h>
 
 struct AEffect;
@@ -111,6 +112,7 @@ static void send_cc(AEffect *a, int ch, int num, int val) {
 
 int main(int argc, char **argv) {
     setenv("EUCLIDIER_TRACE", "1", 1);
+    setenv("MPC_EXT_SOCK", "/tmp/euclidier_fake_bridge.sock", 1);
     void *h = dlopen(argc > 1 ? argv[1] : "./build/euclidier-x86.so", RTLD_NOW);
     if (!h) { std::printf("dlopen: %s\nFAILED\n", dlerror()); return 1; }
     auto entry = (AEffect *(*)(audioMasterCallback))dlsym(h, "VSTPluginMain");
@@ -153,7 +155,8 @@ int main(int argc, char **argv) {
     int save = find(a, "Save"), load = find(a, "Load"), preset = find(a, "Preset");
     CHECK(en[1] >= 0 && en[8] >= 0 && st[8] >= 0 && fl[8] >= 0 && md[8] >= 0 && sel >= 0 && sel_next >= 0 && sel_steps >= 0 &&
           cch >= 0 && rnd_all >= 0 && rnd_sel >= 0 && rnd3 >= 0 && alld >= 0 && save >= 0 && load >= 0 && preset >= 0, "param lookup");
-    CHECK(cch == nparams(a) - 1, "Control Ch is the last param (upstream indices unchanged)");
+    CHECK(cch == nparams(a) - 7 && find(a, "To Clip") == nparams(a) - 6 && find(a, "Clip") == nparams(a) - 3,
+          "Control Ch, the 4 TO CLIP params, then the 2 popup list flags, last (upstream indices unchanged)");
 
     /* fresh-instance defaults (upstream's): lanes 1-4 on with their own patterns, 5-8 off, all DRUM */
     {
@@ -376,6 +379,63 @@ int main(int argc, char **argv) {
             if (disp(a, i) != before[i]) { std::printf("  restore differs: %s '%s' -> '%s'\n", nm.c_str(), before[i].c_str(), disp(a, i).c_str()); bad++; }
         }
         CHECK(bad == 0, "chunk restore brings every value back (%d differ; triggers in it not replayed)", bad);
+    }
+
+    {   /* TO CLIP (1.4.0): the lanes into the selected clip through a fake mpc-clip-bridge */
+        FakeBridge fb;
+        fb.start(std::getenv("MPC_EXT_SOCK"));
+        const int tc = find(a, "To Clip"), cl = find(a, "Clip Len"), cn = find(a, "Clip Lanes"), cs = find(a, "Clip");
+        CHECK(tc >= 0 && cl >= 0 && cn >= 0 && cs >= 0, "clip params present");
+        auto wait = [&]() {
+            std::string st;
+            for (int i = 0; i < 300; i++) {
+                blocks(a, 1, false, false);
+                st = disp(a, cs);
+                if (st.compare(0, 5, "CLIP:") == 0 && st.find("sending") == std::string::npos && st.find("bereit") == std::string::npos) break;
+                usleep(10000);
+            }
+            return st;
+        };
+        auto press = [&](int i) { a->setParameter(a, i, 1.0f); a->setParameter(a, i, 0.0f); };
+        int ons = 0, hang = 0;
+        balance(play(a, 2 * 689), ons, hang);   /* two bars live from the song start */
+        setv(a, cl, 1, 0, 3);                   /* 2 BARS */
+        setv(a, cn, 0, 0, 9);                   /* ALLE */
+        CHECK(disp(a, cl) == "2 BARS" && disp(a, cn) == "ALLE", "clip len / lanes '%s' '%s'", disp(a, cl).c_str(), disp(a, cn).c_str());
+        press(tc);
+        std::string st = wait();
+        const long n_all = (long)fb.notes.size();
+        std::printf("live note-ons in 2 bars %d, clip notes %ld, status '%s'\n", ons, n_all, st.c_str());
+        CHECK(st.find("Spur 3 / Clip 3") != std::string::npos && st.find("2 Takte") != std::string::npos, "ALLE: one clip");
+        CHECK(ons > 8 && std::labs(n_all - ons) <= 4, "ALLE: the clip holds what the lanes play live (%ld vs %d)", n_all, ons);
+        int bad = 0;
+        for (auto &nl : fb.notes) {
+            int nt, vel, pr; long long tk, ln;
+            if (std::sscanf(nl.c_str(), "%d %lld %d %lld %d", &nt, &tk, &vel, &ln, &pr) != 5 || tk < 0 || tk + ln > 7680 || vel < 1 || ln < 1) bad++;
+        }
+        CHECK(bad == 0, "ALLE: notes inside the clip (%d bad)", bad);
+        fb.clear();
+        setv(a, cn, 1, 0, 9);   /* VERTEILT */
+        press(tc);
+        st = wait();
+        std::map<int, int> per;
+        for (int c : fb.note_col) per[c]++;
+        bool consecutive = !per.empty() && per.begin()->first == 2 && per.rbegin()->first == 2 + (int)per.size() - 1;
+        CHECK(consecutive && (long)fb.notes.size() == n_all && fb.count("SET_LEN") == per.size(),
+              "VERTEILT: one track per lane from the selected one (%zu tracks, '%s')", per.size(), st.c_str());
+        fb.clear();
+        setv(a, cn, 2, 0, 9);   /* LANE 1 */
+        press(tc);
+        st = wait();
+        std::map<int, int> notes1;
+        for (auto &nl : fb.notes) notes1[std::atoi(nl.c_str())]++;
+        CHECK(fb.notes.size() > 0 && notes1.size() == 1 && (long)fb.notes.size() < n_all, "LANE 1: one lane, one note ('%s')", st.c_str());
+        void *cp = nullptr;
+        long cn2 = (long)a->dispatcher(a, 23, 0, 0, &cp, 0);
+        std::string ch = cn2 > 0 ? std::string((const char *)cp) : "";
+        CHECK(ch.find("clip_bars=1;") != std::string::npos && ch.find("clip_lanes=2;") != std::string::npos &&
+              ch.find("clip_status") == std::string::npos && ch.find("to_clip") == std::string::npos, "chunk keeps CLIP LEN / LANES only");
+        fb.finish();
     }
 
     b->dispatcher(b, 1, 0, 0, nullptr, 0);

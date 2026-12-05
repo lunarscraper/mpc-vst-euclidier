@@ -20,13 +20,20 @@ tempo, so edits stay in phase with the beat.
 ## The screen
 
 Upstream's design (two tabs with live step displays) plus a SETUP tab from this fork. LANES and ALL have
-**DRUM MODE ALL** and **RANDOMISE ALL** in the top bar.
+**TO CLIP**, **DRUM MODE ALL** and **RANDOMISE ALL** in the top bar.
+
+**Force-Look (1.4.0):** the skin was redone in the style of mpc-vst-rattler 1.1, in violet: large type, big buttons and
+option segments, arc knobs, a page of its own per tab with dark framed panels. `layout.theme` carries the colours
+(`#@look`), `make_skin.py` writes the pages with `#@title` / `#@frame` / `#@text` lines, and `vst/force_look.py`
+(vst.json `skin_post`) repaints the skin after the generator. The step cells, circle dots and lamps are drawn by
+`make_skin.py` in the same violet. After installing, restart the Force once: MPC loads a changed skin only after a
+restart.
 
 | Tab | What is on it |
 |---|---|
 | **LANES** | The lane you are editing. A lane stepper (◀ LANE 1 ▶) chooses it. Its pattern is drawn as a circle with the play-head, with a RANDOMISE button for that lane in the corner of the panel. Knobs for STEPS, FILL, SHIFT, LOOP, GATE, VELOCITY, HUMANIZE, NOTE and MID CH., a division stepper, a NOTE / DRUM switch and the lane's enable. Q-Links 1-8: steps, fill, shift, loop, gate, velocity, note, MID CH. (HUMANIZE is touch-only). |
 | **ALL** | All 8 lanes as rows: an enable lamp, the pattern as a row of cells with the play-head, the lane's FILL as a number, and a RANDOMISE button for that lane. Q-Links 1-8: the eight lanes' **FILL** (fork; upstream puts the lane enables there). |
-| **SETUP** | (fork) The engine's preset bank: PRESET (slot 0-127), LOAD, SAVE. **CONTROL CH** for the CC control below. Q-Links: PRESET, CONTROL CH. |
+| **SETUP** | (fork) The engine's preset bank: PRESET (slot 0-127), LOAD, SAVE. **CLIP**: TO CLIP, CLIP LEN, CLIP LANES and the result (see *TO CLIP* below). **CONTROL CH** for the CC control below. Q-Links: PRESET, CONTROL CH, CLIP LEN, CLIP LANES. |
 
 All Q-Links are knobs; no switch sits on a Q-Link.
 
@@ -38,6 +45,24 @@ restores its own settings instead. Switching a lane to DRUM sets its note to tha
 Pattern displays change size with the lane's step count: the row cells and the circle come in size classes (rows: 8,
 16, 32 cells; circle: 8, 12, 16, 24, 32 dots). Counts between classes use the next class up. The 32-step row doesn't
 show the play-head.
+
+## TO CLIP (1.4.0) / In den Clip schreiben
+
+Schreibt die Lanes als Noten in den Clip, der auf der Force gewählt ist (Clip Matrix). Voraussetzung: **mpc-clip-bridge**
+(lunarscraper-Fork 1.3.1 mit Force-Profil) ist auf der Force installiert.
+
+1. Auf der Force den Clip wählen (Spur mit Noten, z. B. die Drum-Spur, die Euclidier spielt). Ein leerer Platz bekommt einen neuen Clip.
+2. Auf SETUP **CLIP LEN** (1, 2, 4, 8 Takte) und **CLIP LANES** einstellen:
+   - **ALLE**: alle eingeschalteten Lanes in den einen Clip (Drums),
+   - **VERTEILT**: jede eingeschaltete Lane in eine eigene Spur – die gewählte Spur und die rechts daneben, gleiche
+     Szene (Lane-Reihenfolge, ausgeschaltete Lanes werden übersprungen),
+   - **LANE 1–8**: nur diese Lane.
+3. **TO CLIP** drücken (oben auf LANES/ALL, auf SETUP oder CC 105). **CLIP** zeigt das Ergebnis.
+
+Geschrieben wird, was die Lanes ab Takt 1 spielen (gleiche Regel wie die Engine: Steps, Fill, Shift, Loop, Division,
+Note/Drum-Note, Oktave, Gate, Velocity mit Humanize). CC-Lanes werden übersprungen. Die Noten des Clips werden ersetzt
+(ein Undo-Schritt pro Spur auf der Force, dazu einer für die Länge). Bei VERTEILT prüft das Plugin vorher alle
+Zielspuren; fehlt eine oder ist es eine Audiospur, wird gar nichts geschrieben.
 
 ## Limits
 
@@ -85,7 +110,7 @@ Lane 1 = CC 10–19, Lane 2 = CC 20–29 … Lane 8 = CC 80–89. Der Werteberei
 verteilt (Steps, Fill, Shift, Loop: bis 32); Enable schaltet ab Wert 64 ein.
 
 Global: CC 100 Preset, CC 101 Load, CC 102 Save, CC 103 Rand Lane (welche Lanes CC 104 trifft: ALL, LANE 1–8,
-ALL BUT 1, ALL BUT 5), CC 104 Randomize (Tasten lösen ab Wert 64 aus).
+ALL BUT 1, ALL BUT 5), CC 104 Randomize, CC 105 TO CLIP, CC 106 CLIP LEN (Tasten lösen ab Wert 64 aus).
 
 Im Log steht pro 5 s `control cc N seen, M used`: „seen" sind alle CCs, die am Port ankommen, „used" die auf dem
 eingestellten Kanal mit gültiger Nummer.
@@ -155,6 +180,9 @@ in `uses:` and `tools_ref`; bump both together.
 | Path | What |
 |---|---|
 | `vst/euclidier_vst.cpp` | the plugin (both variants) |
+| `vst/clipbridge.h` | TO CLIP: the mpc-clip-bridge client (same file in every lunarscraper sequencer plugin) |
+| `vst/force_look.py`, `vst/fonts/` | Force-Look (from mpc-vst-rattler), font DejaVu Sans Bold |
+| `vst/fake_bridge.h` | test only: a fake mpc-clip-bridge for `host_test.cpp` |
 | `vst/rtmidi_stub/RtMidi.h` | stand-in for RtMidi: the engine's MIDI output goes to the plugin |
 | `vst/make_skin.py`, `vst/layout.theme` | skin generator and its theme |
 | `vst/params.json`, `vst/layout.conf`, `vst/images/` | generated by `make_skin.py` (committed) |

@@ -40,6 +40,12 @@
  *                                       6 velocity, 7 humanize, 8 note, 9 division
  *   CC 100 preset, 101 load, 102 save, 103 rand lane (which lanes CC 104 hits), 104 randomise (buttons: value >= 64)
  * "Control Ch" lives in this wrapper only (the engine doesn't know the key).
+ * TO CLIP (1.4.0, wrapper-only params to_clip / clip_bars / clip_lanes / clip_status, tab SETUP and the top band):
+ * renders CLIP LEN bars of the lanes into the clip selected on the Force through mpc-clip-bridge (clipbridge.h, its own
+ * worker thread): the same rule as EQSEQ::tick (a step position is a pure function of the pulse count, so bar 1 of the
+ * clip = bar 1 of the song), note lanes only (CC lanes are skipped), velocity with HUMANIZE, gate as set. CLIP LANES:
+ * ALLE = every enabled lane into the one clip, VERTEILT = each enabled lane into its own track (the selected track and
+ * the ones right of it, same scene), LANE n = that lane alone. CC 105 TO CLIP, CC 106 CLIP LEN.
  * SEQUENCER HUB (seqhub.h): the worker also publishes the 8 lanes (pattern, length, play position, note, channel,
  * on/off) to /dev/shm/forcehub-seq, where Matrix shows them on the Force's pads and the iPad. Display only.
  * ========================================================================== */
@@ -57,6 +63,8 @@
 #include <unordered_map>
 #include <vector>
 #include <dlfcn.h>
+#include <memory>
+#include "clipbridge.h"   /* TO CLIP: mpc-clip-bridge client (own worker thread, no I/O on host threads) */
 
 #ifndef NO_ALSA
 #include <alsa/asoundlib.h>
@@ -121,7 +129,7 @@ enum {
     effGetEffectName = 45, effGetVendorString = 47, effGetProductString = 48,
     effGetVendorVersion = 49, effCanDo = 51, effGetVstVersion = 58,
 };
-enum { audioMasterAutomate = 0, audioMasterGetTime = 7 };
+enum { audioMasterAutomate = 0, audioMasterGetTime = 7, audioMasterUpdateDisplay = 42 };
 enum { kVstTransportPlaying = 1 << 1, kVstPpqPosValid = 1 << 9, kVstTempoValid = 1 << 10 };
 enum { effFlagsCanReplacing = 1 << 4, effFlagsProgramChunks = 1 << 5, effFlagsIsSynth = 1 << 8 };
 
@@ -170,7 +178,7 @@ static inline bool ppq_clock_block(PpqClock *c, double ppq, double tempo, double
     return true;
 }
 
-#define BUILD_ID "seqhub-2026-11-29"
+#define BUILD_ID "to-clip-2026-12-05"
 #ifdef PLUG_EFFECT
 #define PLUG_MODE "effect"
 #else
@@ -218,9 +226,13 @@ struct Plugin {
     int port = -1;
     int ctl_port = -1;                     /* "Control In": CCs from hardware controllers */
 #endif
+    std::unique_ptr<ClipBridge> clip;      /* TO CLIP */
+    unsigned clip_rev = 0;
 };
 static Plugin *g_owner = nullptr;          /* guarded by engineMutex */
 static int g_cc_ch_idx = -1;               /* index of the wrapper-only "cc_ch" param */
+static int g_i_toclip = -1, g_i_clipbars = -1, g_i_cliplanes = -1, g_i_clipst = -1;   /* wrapper-only TO CLIP params */
+static bool is_wrapper_param(int i) { return i == g_cc_ch_idx || i == g_i_clipbars || i == g_i_cliplanes || i == g_i_clipst || i == g_i_toclip; }
 
 /* ---- MIDI out: everything the engine sends lands here (rtmidi_stub/RtMidi.h) ---- */
 #ifndef NO_ALSA
@@ -377,6 +389,8 @@ static void build_vtable() {
     std::sort(g_ccaps.begin(), g_ccaps.end());
     auto it = g_kidx.find("cc_ch");
     g_cc_ch_idx = it == g_kidx.end() ? -1 : it->second;
+    auto idx = [](const char *k) { auto f = g_kidx.find(k); return f == g_kidx.end() ? -1 : f->second; };
+    g_i_toclip = idx("to_clip"); g_i_clipbars = idx("clip_bars"); g_i_cliplanes = idx("clip_lanes"); g_i_clipst = idx("clip_status");
 }
 static int param_index(const char *key) { auto it = g_kidx.find(key); return it == g_kidx.end() ? -1 : it->second; }
 static bool is_virtual(int i) { return g_v[i].kind != V_NONE; }
@@ -385,9 +399,9 @@ static bool is_trigger_key(const char *key) {
     return !std::strcmp(key, "rand_go") || !std::strcmp(key, "preset_load") || !std::strcmp(key, "preset_save");
 }
 static bool is_value_param(int i) {
-    return !PARAMS[i].momentary && !popup_is(i) && !is_virtual(i) && !is_trigger_key(PARAMS[i].key);
+    return !PARAMS[i].momentary && !popup_is(i) && !is_virtual(i) && !is_trigger_key(PARAMS[i].key) && i != g_i_clipst;
 }
-static bool is_engine_value(int i) { return is_value_param(i) && i != g_cc_ch_idx; }
+static bool is_engine_value(int i) { return is_value_param(i) && !is_wrapper_param(i); }
 
 static int class_for(const std::vector<int> &caps, int n) {
     for (int c : caps) if (c >= n) return c;
@@ -559,7 +573,7 @@ static void set_value(Plugin *w, int i, int v) {
     float n = ui_to_norm(p, v);
     w->cache[i].store(n);
     mirror_sel(w, i, n);
-    if (i != g_cc_ch_idx) ctrlSet(p->key, v);
+    if (!is_wrapper_param(i)) ctrlSet(p->key, v);
     if (!std::strcmp(p->key, "sel")) {   /* a new lane: its l<N>_* values become the sel_* ones at once */
         std::string lp = "l" + std::to_string(norm_to_ui(p, n) + 1) + "_";
         for (int j = 0; j < NPARAMS; j++) {
@@ -603,12 +617,66 @@ static void set_defaults(Plugin *w) {
     w->refresh = true;
 }
 
+/* ---- TO CLIP (caller holds engineMutex) ---------------------------------------------------------------------
+ * EQSEQ::tick at 24 PPQN: a step every 96/div pulses, n = pulse / tps, step = (n % (loop ? loop : steps)) % size;
+ * a note lane (mode 1 note + octave + transpose, mode 2 the drum note) plays where the pattern has a 1. 40 ticks per
+ * pulse at 960 PPQ; the gate is a share of the step (capped at the step, as the engine's own note-off would be
+ * replaced by the next note-on). Velocity: VELOCITY plus rand() % HUMANIZE, as EQSEQ::getVel. */
+static const int CLIP_BARS[4] = {1, 2, 4, 8};
+static void render_lane(int l, int bars, std::vector<ClipNote> *out) {
+    EQSEQ &q = SQ[l];
+    const int size = (int)q.pattern().size();
+    if (!q.enabled || q.mode > 2 || size <= 0) return;
+    const int div = q.getDiv(), tps = std::max(1, 96 / std::max(1, div));
+    const long long total = (long long)bars * 96;
+    const long long modulus = q.loop > 0 ? q.loop : q.steps;
+    int note = q.note + 12 * q.octave + q.xpose;
+    const int mul = note > 127 ? -1 : 1;
+    while (note < 0 || note > 127) note += 12 * mul;
+    if (q.mode == 2) note = q.note;
+    note = std::max(0, std::min(127, note));
+    const long long len = std::max(1LL, (long long)tps * 40 * std::min(100, std::max(1, q.gate)) / 100);
+    for (long long p = 0; p < total; p += tps) {
+        const long long n = p / tps;
+        const int step = modulus > 0 ? (int)((n % modulus) % size) : 0;
+        if (q.pattern().at(step) != 1) continue;
+        int vel = q.vel + (q.velh > 0 ? rand() % q.velh : 0);
+        vel = std::max(1, std::min(127, vel));
+        out->push_back({note, p * 40, vel, std::min(len, total * 40 - p * 40)});
+    }
+}
+static void to_clip(Plugin *w) {
+    if (!w->clip || !w->owner) return;
+    const int bars = CLIP_BARS[std::max(0, std::min(3, value_of(w, g_i_clipbars)))];
+    const int pick = g_i_cliplanes >= 0 ? value_of(w, g_i_cliplanes) : 0;   /* 0 ALLE, 1 VERTEILT, 2.. LANE 1.. */
+    std::vector<ClipBridge::Part> parts;
+    if (pick == 1) {
+        for (int l = 0; l < SEQS && l < 8; l++) {
+            ClipBridge::Part pt;
+            render_lane(l, bars, &pt.notes);
+            if (SQ[l].enabled && SQ[l].mode <= 2) { pt.col_off = (int)parts.size(); parts.push_back(pt); }
+        }
+    } else {
+        ClipBridge::Part pt;
+        for (int l = 0; l < SEQS && l < 8; l++)
+            if (pick == 0 || l == pick - 2) render_lane(l, bars, &pt.notes);
+        parts.push_back(pt);
+    }
+    if (parts.empty()) { w->clip->set_status("CLIP: keine Lane an"); return; }
+    size_t total = 0;
+    for (auto &pt : parts) total += pt.notes.size();
+    LOG("[euclidier_vst] TO CLIP: %zu part(s), %zu notes, %d bars\n", parts.size(), total, bars);
+    if (!w->clip->send_parts(parts, (long long)bars * 3840)) w->clip->set_status("CLIP: laeuft noch ...");
+}
+
 /* ---- control by MIDI CC (see header; caller holds engineMutex, ch 0..15) ------------- */
 static bool cc_to_key(int cc, char *key, size_t max) {
     static const char *const LANE[10] = {"enable", "steps", "fill", "shift", "loop", "gate", "vel", "velh", "note", "div"};
     static const char *const GLOB[5] = {"preset", "preset_load", "preset_save", "rand_lane", "rand_go"};
     if (cc >= 10 && cc <= 89) { std::snprintf(key, max, "l%d_%s", cc / 10, LANE[cc % 10]); return true; }
     if (cc >= 100 && cc <= 104) { std::snprintf(key, max, "%s", GLOB[cc - 100]); return true; }
+    if (cc == 105) { std::snprintf(key, max, "to_clip"); return true; }
+    if (cc == 106) { std::snprintf(key, max, "clip_bars"); return true; }
     return false;
 }
 static void apply_cc(Plugin *w, int ch, int cc, int val) {
@@ -623,6 +691,7 @@ static void apply_cc(Plugin *w, int ch, int cc, int val) {
     if (val < 0) val = 0;
     if (val > 127) val = 127;
     w->cc_used++;
+    if (i == g_i_toclip) { if (val >= 64) to_clip(w); return; }
     if (!std::strcmp(key, "rand_go")) {   /* CC 104: the lanes CC 103 ("Rand Lane") picked */
         if (val < 64) return;
         int rl = param_index("rand_lane"), pick = rl >= 0 ? value_of(w, rl) : 0;   /* ALL, LANE 1..8, ALL BUT 1, ALL BUT 5 */
@@ -735,6 +804,10 @@ static void processReplacing(AEffect *e, float **in, float **out, int32_t n) {
     }
     for (int i = 0; i < NPARAMS; i++)
         if (w->release[i]) { w->release[i] = 0; w->master(&w->fx, audioMasterAutomate, i, 0, 0, 0.0f); }
+    if (w->clip && w->clip->revision() != w->clip_rev) {   /* TO CLIP moved on: redraw CLIP */
+        w->clip_rev = w->clip->revision();
+        w->master(&w->fx, audioMasterUpdateDisplay, 0, 0, 0, 0.0f);
+    }
 }
 
 /* ---- parameters ------------------------------------------------------------------ */
@@ -767,6 +840,11 @@ static void setParameter(AEffect *e, int32_t i, float n) {
         }
         return;
     }
+    if (i == g_i_toclip) {
+        if (n > 0.5f) { to_clip(w); w->release[i] = 1; }
+        return;
+    }
+    if (i == g_i_clipst) return;   /* readout */
     if (p->momentary && !std::strcmp(p->key, "all_drum")) {
         if (n > 0.5f) { all_drum(w); processQ(); w->release[i] = 1; }
         return;
@@ -915,6 +993,7 @@ static intptr_t dispatcher(AEffect *e, int32_t op, int32_t idx, intptr_t v, void
         if (idx < 0 || idx >= NPARAMS) return 0;
         const param_t *pp = &PARAMS[idx];
         if (pp->momentary) { copy_str(p, "", 24); return 1; }
+        if (idx == g_i_clipst) { copy_str(p, w->clip ? w->clip->status().c_str() : "-", 48); return 1; }
         float nv = popup_is(idx) ? w->open[idx] : w->cache[idx].load();
         int ui = norm_to_ui(pp, nv);
         if (pp->nopts) copy_str(p, pp->opts[ui], 24);
@@ -962,6 +1041,7 @@ extern "C" __attribute__((visibility("default"))) AEffect *VSTPluginMain(audioMa
         refresh_cache(w);
         w->refresh = false;
         alsa_open(w);
+        w->clip.reset(new ClipBridge());
         w->ui_thread = std::thread(ui_worker, w);
     } else LOG("[euclidier_vst] another " PLUG_NAME " instance already runs the engine: this one stays silent\n");
     for (int i = 0; i < NPARAMS; i++) if (!is_virtual(i)) w->told[i].store(w->cache[i].load());   /* the host reads these itself at load */

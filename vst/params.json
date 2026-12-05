@@ -6910,6 +6910,45 @@
     "16"
    ],
    "default": 16
+  },
+  {
+   "key": "to_clip",
+   "name": "To Clip",
+   "momentary": true
+  },
+  {
+   "key": "clip_bars",
+   "name": "Clip Len",
+   "options": [
+    "1 BAR",
+    "2 BARS",
+    "4 BARS",
+    "8 BARS"
+   ],
+   "default": 2
+  },
+  {
+   "key": "clip_lanes",
+   "name": "Clip Lanes",
+   "options": [
+    "ALLE",
+    "VERTEILT",
+    "LANE 1",
+    "LANE 2",
+    "LANE 3",
+    "LANE 4",
+    "LANE 5",
+    "LANE 6",
+    "LANE 7",
+    "LANE 8"
+   ],
+   "default": 0
+  },
+  {
+   "key": "clip_status",
+   "name": "Clip",
+   "min": 0,
+   "max": 1
   }
  ]
 }

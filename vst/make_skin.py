@@ -19,6 +19,11 @@ lunarscraper fork additions (on top of upstream's design):
   preset_load/_save      marked momentary, so the SETUP page's LOAD/SAVE buttons spring back.
   tab SETUP              engine preset bank (PRESET, LOAD, SAVE) and CONTROL CH.
   Q-Links                knobs only (no switches): ALL = the eight lanes' FILL (shown as a readout per row), SETUP = PRESET and CONTROL CH.
+  to_clip, clip_bars,    TO CLIP (1.4.0): writes the lanes into the clip selected on the Force (mpc-clip-bridge); CLIP LEN,
+  clip_lanes, clip_status  CLIP LANES (ALLE in one clip, VERTEILT one track per lane, or one lane), CLIP (result). Wrapper-only,
+                         appended after cc_ch (params.lock keeps the order).
+  Force-Look (1.4.0)     violet, after mpc-vst-rattler 1.1: layout.theme carries style=plain and the #@look colours; the pages
+                         get #@title / #@frame / #@text lines that force_look.py (skin_post) draws.
 Run:  docker run --rm -u $(id -u):$(id -g) -v $PWD:/w -w /w mpc-vst-html-art python3 make_skin.py
 """
 import json
@@ -43,8 +48,8 @@ CIRCLE_CAPS = [8, 12, 16, 24, 32]
 GRID_CUR_MAX = 16   # lane-row classes up to this size show the play-head (a cell state); the 32-step row doesn't
 
 # colours (match layout.conf's theme)
-OFF, ON, CUR = (14, 17, 14), (230, 245, 200), (255, 255, 255)
-OUTLINE = (60, 66, 58)
+OFF, ON, CUR = (24, 12, 42), (226, 204, 255), (255, 255, 255)   # Force-Look violet (1.4.0)
+OUTLINE = (98, 64, 150)
 
 # lane rows (layout coords: skin y + 86)
 ROW0, ROW_PITCH, CELL_H = 212, 62, 44
@@ -103,7 +108,7 @@ def make_images():
                 d.ellipse([0, 0, 2 * r, 2 * r], fill=col + (255,), outline=(CUR if cur else OUTLINE) + (255,), width=3 if cur else 1)
                 save(im, "dot_%d_%s%s.png" % (cap, "cur_" if cur else "", name))
     for size in (44,):   # on/off toggles: lime lamp / dark lamp
-        for name, face, ring in (("off", (44, 49, 44), (74, 79, 72)), ("on", (143, 217, 74), (185, 236, 124))):
+        for name, face, ring in (("off", (46, 22, 80), (106, 63, 176)), ("on", (199, 155, 255), (236, 222, 255))):
             big = Image.new("RGBA", (size * 4, size * 4), (0, 0, 0, 0))
             d = ImageDraw.Draw(big)
             d.ellipse([4, 4, size * 4 - 5, size * 4 - 5], fill=ring + (255,))
@@ -112,7 +117,7 @@ def make_images():
             save(big.resize((size, size), Image.LANCZOS), "lamp%d_%s.png" % (size, name))
     im = Image.new("RGBA", (CIRC_BOX, CIRC_BOX), (0, 0, 0, 0))   # guide circle
     c = CIRC_BOX // 2
-    ImageDraw.Draw(im).ellipse([c - CR, c - CR, c + CR, c + CR], outline=(70, 76, 68, 255), width=2)
+    ImageDraw.Draw(im).ellipse([c - CR, c - CR, c + CR, c + CR], outline=(106, 63, 176, 255), width=2)
     save(im, "circle_guide.png")
 
 
@@ -155,9 +160,18 @@ def make_params():
             p["momentary"] = True
             p.pop("access", None)
     params.append({"key": "cc_ch", "name": "Control Ch",
-                   "options": ["OFF"] + [str(c) for c in range(1, 17)], "default": 16})   # wrapper-only, keep LAST
+                   "options": ["OFF"] + [str(c) for c in range(1, 17)], "default": 16})   # wrapper-only, after every engine key
+    # TO CLIP (1.4.0), wrapper-only, after cc_ch
+    params.append({"key": "to_clip", "name": "To Clip", "momentary": True})
+    params.append({"key": "clip_bars", "name": "Clip Len", "options": ["1 BAR", "2 BARS", "4 BARS", "8 BARS"], "default": 2})
+    params.append({"key": "clip_lanes", "name": "Clip Lanes",
+                   "options": ["ALLE", "VERTEILT"] + ["LANE %d" % n for n in range(1, 9)], "default": 0})
+    params.append({"key": "clip_status", "name": "Clip", "min": 0, "max": 1})
     json.dump({"name": "Euclidier", "params": params}, open(os.path.join(HERE, "params.json"), "w"), indent=1)
     return len(params)
+
+
+VER = 'sub="EUCLIDIER 1.4"'
 
 
 def layout():
@@ -166,14 +180,19 @@ def layout():
     theme = open(os.path.join(HERE, "layout.theme")).read().rstrip()
     a(theme)
     a("")
+
+    def band():
+        a('button cx=640 cy=118 w=210 h=60 label="TO CLIP" key=to_clip')
+        a('button cx=880 cy=118 w=250 h=58 label="DRUM MODE ALL" key=all_drum')
+        a('button cx=1140 cy=118 w=240 h=58 label="RANDOMISE ALL" key=rand_all')
+
     # ---- DETAIL
     a("[tab LANES]")
-    a('text cx=44 cy=118 label="EUCLIDIER" align=left weight=700 size=3 spacing=3')
-    a('button cx=915 cy=118 label="DRUM MODE ALL" key=all_drum')
-    a('button cx=1135 cy=118 label="RANDOMISE ALL" key=rand_all')
-    a('frame x=36 y=150 w=590 h=548 title="PATTERN"')
-    a('button cx=532 cy=654 label="RANDOMISE" key=rand_sel')
-    a('stepper cx=331 cy=214 w=320 h=44 label="" key=sel prev=sel_prev next=sel_next label_align=center')
+    a('#@title text="LANES" ' + VER)
+    band()
+    a('#@frame x=20 y=156 w=606 h=550 title="PATTERN"')
+    a('button cx=532 cy=660 w=170 h=56 label="RANDOMISE" key=rand_sel')
+    a('stepper cx=331 cy=218 w=340 h=52 label="" key=sel prev=sel_prev next=sel_next label_align=center')
     a('art file="images/circle_guide.png" x=%d y=%d w=%d h=%d fit=stretch' % (CCX - CIRC_BOX // 2, CCY - CIRC_BOX // 2, CIRC_BOX, CIRC_BOX))
     for cap in CIRCLE_CAPS:
         r = circle_dot_r(cap)
@@ -181,49 +200,60 @@ def layout():
             x, y = circle_pos(cap, s)
             a('picture x=%d y=%d w=%d h=%d key=c%d_%d files=",%s"'
               % (round(x - r), round(y - r), 2 * r + 2, 2 * r + 2, cap, s, ",".join("images/dot_%d_%s.png" % (cap, k) for k in CELL_FILES)))
-    a('frame x=646 y=150 w=597 h=548 title="LANE PARAMETERS"')
-    cols, rows = (760, 945, 1130), (230, 363, 496)
+    a('#@frame x=640 y=156 w=620 h=550 title="SPUR"')
+    cols, rows = (760, 950, 1140), (222, 362, 502)
     knobs = ["steps", "fill", "shift", "loop", "gate", "vel", "velh", "note", "ch"]
     names = ["STEPS", "FILL", "SHIFT", "LOOP", "GATE", "VELOCITY", "HUMANIZE", "NOTE", "MID CH."]
     for i, (k, nm) in enumerate(zip(knobs, names)):
-        a('knob cx=%d cy=%d r=34 label="%s" key=sel_%s' % (cols[i % 3], rows[i // 3], nm, k))
-    a('stepper cx=800 cy=628 w=260 h=44 label="DIV" key=sel_div prev=sel_div_prev next=sel_div_next label_align=center')
-    a('enum_h cx=1040 cy=628 label="MODE" key=sel_mode sw=80')
-    a('toggle cx=1190 cy=628 label="ON" key=sel_enable img=images/lamp44_off.png img_on=images/lamp44_on.png')
+        a('knob cx=%d cy=%d r=30 label="%s" key=sel_%s' % (cols[i % 3], rows[i // 3], nm, k))
+    a('#@text cx=790 cy=630 label="DIV" size=18 color=sub')
+    a('stepper cx=790 cy=664 w=250 h=48 label="" key=sel_div prev=sel_div_prev next=sel_div_next label_align=center')
+    a('#@text cx=1040 cy=630 label="MODE" size=18 color=sub')
+    a('enum_h cx=1040 cy=664 label="" key=sel_mode sw=92 sh=48')
+    a('#@text cx=1180 cy=630 label="ON" size=18 color=sub')
+    a('toggle cx=1180 cy=664 label="" key=sel_enable img=images/lamp44_off.png img_on=images/lamp44_on.png')
     a('qlinks "LANES" = sel_steps,sel_fill,sel_shift,sel_loop,sel_gate,sel_vel,sel_note,sel_ch')
     a("")
     # ---- LANES
     a("[tab ALL]")
-    a('text cx=44 cy=118 label="EUCLIDIER" align=left weight=700 size=3 spacing=3')
-    a('button cx=915 cy=118 label="DRUM MODE ALL" key=all_drum')
-    a('button cx=1135 cy=118 label="RANDOMISE ALL" key=rand_all')
-    a('frame x=36 y=150 w=1207 h=548 title="LANES"')
-    a('text cx=1024 cy=180 label="FILL" size=1.2')   # fork: column title of the FILL readouts
+    a('#@title text="ALL" ' + VER)
+    band()
+    a('#@frame x=20 y=156 w=1240 h=550 title="LANES"')
+    a('#@text cx=1024 cy=176 label="FILL" size=22 color=sub')   # fork: column title of the FILL readouts
     for n in range(1, 9):
         cy = ROW0 + (n - 1) * ROW_PITCH
-        a('toggle cx=98 cy=%d label="%d" key=l%d_enable img=images/lamp44_off.png img_on=images/lamp44_on.png' % (cy, n, n))
+        a('#@text cx=50 cy=%d label="%d" size=26 color=sub' % (cy, n))
+        a('toggle cx=110 cy=%d label="" key=l%d_enable img=images/lamp44_off.png img_on=images/lamp44_on.png' % (cy, n))
         for cap in GRID_CAPS:
             pitch, cw = grid_geometry(cap)
             for s in range(cap):
                 x = GX0 + int(round(s * pitch))
                 a('picture x=%d y=%d w=%d h=%d key=g%d_%d_%d files=",%s"'
                   % (x, cy - CELL_H // 2, cw, CELL_H, n, cap, s, ",".join("images/cell_%d_%s.png" % (cap, k) for k in CELL_FILES[:len(grid_opts(cap)) - 1])))
-        a('button cx=1135 cy=%d label="RANDOMISE" key=rand_%d' % (cy, n))
-        a('readout cx=1024 cy=%d w=50 h=40 label="" key=l%d_fill' % (cy, n))   # fork: the FILL the ALL page's Q-Links turn
+        a('button cx=1150 cy=%d w=190 h=50 label="RANDOMISE" key=rand_%d' % (cy, n))
+        a('readout cx=1024 cy=%d w=56 h=44 label="" key=l%d_fill tsize=26' % (cy, n))   # fork: the FILL the ALL page's Q-Links turn
     a('qlinks "ALL" = ' + ",".join("l%d_fill" % n for n in range(1, 9)))   # knobs only on the Q-Links (fork)
     a("")
-    # ---- SETUP (fork): engine preset bank and the CC control channel
+    # ---- SETUP (fork): engine preset bank, the CC control channel, TO CLIP
     a("[tab SETUP]")
-    a('text cx=44 cy=118 label="EUCLIDIER" align=left weight=700 size=3 spacing=3')
-    a('frame x=36 y=150 w=590 h=548 title="PRESET BANK"')
-    a('knob cx=331 cy=330 r=54 label="PRESET" key=preset')
-    a('button cx=231 cy=520 label="LOAD" key=preset_load')
-    a('button cx=431 cy=520 label="SAVE" key=preset_save')
-    a('frame x=646 y=150 w=597 h=548 title="MIDI CONTROL"')
-    a('knob cx=944 cy=330 r=54 label="CONTROL CH" key=cc_ch')
-    a('text cx=944 cy=500 label="CC 10-89: LANE PARAMETERS" size=1.4')
-    a('text cx=944 cy=540 label="CC 100-104: PRESET, LOAD, SAVE, RAND" size=1.4')
-    a('qlinks "SETUP" = preset,cc_ch')
+    a('#@title text="SETUP" ' + VER)
+    a('#@frame x=20 y=156 w=520 h=550 title="PRESET BANK"')
+    a('knob cx=280 cy=300 r=54 label="PRESET" key=preset')
+    a('button cx=165 cy=540 w=200 h=80 label="LOAD" key=preset_load')
+    a('button cx=395 cy=540 w=200 h=80 label="SAVE" key=preset_save')
+    a('#@frame x=556 y=156 w=704 h=270 title="CLIP"')
+    a('button cx=700 cy=246 w=210 h=60 label="TO CLIP" key=to_clip')
+    a('popup cx=935 cy=246 w=200 h=64 label="" key=clip_bars')
+    a('#@text cx=935 cy=294 label="CLIP LEN" size=20 color=sub')
+    a('popup cx=1148 cy=246 w=196 h=64 label="" key=clip_lanes')
+    a('#@text cx=1148 cy=294 label="CLIP LANES" size=20 color=sub')
+    a('readout cx=908 cy=372 w=660 h=52 label="" key=clip_status tsize=26 tcolor=f4ecff')
+    a('#@frame x=556 y=438 w=704 h=268 title="MIDI CONTROL"')
+    a('knob cx=690 cy=530 r=46 label="CONTROL CH" key=cc_ch')
+    a('#@text cx=1010 cy=500 label="CC 10-89: LANE-PARAMETER" size=20 color=sub')
+    a('#@text cx=1010 cy=540 label="CC 100-104: PRESET, LOAD, SAVE, RAND" size=20 color=sub')
+    a('#@text cx=1010 cy=580 label="CC 105 / 106: TO CLIP / CLIP LEN" size=20 color=sub')
+    a('qlinks "SETUP" = preset,cc_ch,clip_bars,clip_lanes')
     a("")
     return "\n".join(o) + "\n"
 
