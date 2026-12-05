@@ -10,6 +10,8 @@ cd "$(dirname "$0")"
 MPC_VST="$(cd "${MPC_VST:-../../mpc-vst}" && pwd)"
 U="$(id -u):$(id -g)"
 mkdir -p build
+# layout.conf's font_label=fonts/DejaVuSans-Bold.ttf is read relative to this folder: a copy of ../vst/fonts
+rm -rf fonts && cp -r ../vst/fonts fonts
 
 # 1. ../vst's skin inputs, then params.h (with PLUG_EFFECT) + the skin
 export SHADOW_SKIN_MPC_OS="${SHADOW_SKIN_MPC_OS:-2}"
